@@ -2,7 +2,7 @@
 """캐치유테스트 오답 + 문항 이미지 자동 연동 (KMMS → 헌터스).
 
 GitHub Actions 에서 매일 한 번 돈다 (.github/workflows/catchu-sync.yml).
-  1. KMMS(public.records) 에서 '주차' 정기 회차, 학생, 채점 결과, 재시험 결과를 읽는다.
+  1. KMMS(public.records) 에서 정기 회차(제목에 '주차' 또는 '캐치'), 학생, 채점 결과, 재시험 결과를 읽는다.
   2. 헌터스 학생 아이디(학교+이름)로 맞춰 catchu_import 로 넣는다 (upsert, 여러 번 돌려도 안전).
   3. 문항 이미지가 아직 없는 회차는 KMMS 비공개 보관함의 시험지 PDF 를 받아
      문항별 문제·해설 이미지(webp)를 잘라 catchu_items 에 넣는다 (이미 있는 이미지는 덮어쓰지 않음).
@@ -18,6 +18,7 @@ GitHub Actions 에서 매일 한 번 돈다 (.github/workflows/catchu-sync.yml).
   SINCE=2026-10-23 이 날짜 이후 회차만
 """
 import base64
+import datetime
 import io
 import json
 import os
@@ -96,8 +97,9 @@ def load_kmms(k):
         return str(d.get("grade") or "").startswith("초") or d.get("elem") is True or any(
             ELEM_TEACHER in str(d.get(k) or "") for k in ("examBy", "retestBy"))
 
+    # 정기 회차: 제목에 '주차' 또는 '캐치'(예: 「유형을 캐치하다! 캐치유 문제지 N」, 11월 말부터 쓰는 제목)
     cand = [d for d in by["rounds"]
-            if "주차" in (d.get("title") or "") and "입학" not in (d.get("title") or "")
+            if re.search(r"주차|캐치", d.get("title") or "") and "입학" not in (d.get("title") or "")
             and (d.get("date") or "") >= SINCE]
     rounds = [d for d in cand if not elementary(d)]
     print(f"KMMS: 초등 회차 {len(cand) - len(rounds)}개는 제외")
@@ -121,6 +123,50 @@ def load_kmms(k):
         if key[0] in rids and (key not in latest_retest or (rt.get("date") or "") > (latest_retest[key].get("date") or "")):
             latest_retest[key] = rt
 
+    # ---- 진단 (숫자만): 왜 빠지는지 매일 로그에 남긴다
+    all_rounds = {d["id"]: d for d in by["rounds"]}
+    why = {"제목에 주차·캐치 없음": 0, "입학테스트": 0, "기준일 이전": 0, "초등": 0}
+    for d in by["rounds"]:
+        t = d.get("title") or ""
+        if not re.search(r"주차|캐치", t):
+            why["제목에 주차·캐치 없음"] += 1
+        elif "입학" in t:
+            why["입학테스트"] += 1
+        elif (d.get("date") or "") < SINCE:
+            why["기준일 이전"] += 1
+        elif elementary(d):
+            why["초등"] += 1
+    print(f"KMMS 진단: 전체 회차 {len(by['rounds'])}개, 결과 {len(by['results'])}건, 학생 {len(by['students'])}명")
+    # '주차'가 없는 회차 제목에 어떤 말이 쓰이는지 (3개 이상 회차에 나오는 낱말만 → 개인 이름은 안 나옴)
+    from collections import Counter
+    tok = Counter()
+    for d in by["rounds"]:
+        if not re.search(r"주차|캐치", d.get("title") or "") and not elementary(d) and (d.get("date") or "") >= SINCE:
+            tok.update(set(re.sub(r"[0-9]+", "#", w) for w in re.split(r"[\s_()\[\]/·,-]+", d.get("title") or "") if w))
+    print("KMMS 진단: 빠진 중·고 회차 제목 낱말 " + ", ".join(f"{w}({n})" for w, n in tok.most_common(25) if n >= 3))
+    print("KMMS 진단: 빠진 회차 " + ", ".join(f"{k} {v}개" for k, v in why.items()))
+    recent = sorted((d.get("date") or "") for d in by["rounds"])[-1:] or [""]
+    synced_dates = sorted((d.get("date") or "") for d in rounds)
+    print(f"KMMS 진단: 가장 최근 회차 날짜 {recent[0]}, 가져오는 회차 중 최근 {synced_dates[-1] if synced_dates else '-'}")
+    drop = {"회차가 빠짐(제목)": 0, "회차 기록 없음": 0, "학생 기록 없음/제외": 0}
+    for res in by["results"]:
+        rid = res.get("roundId")
+        if rid not in all_rounds:
+            drop["회차 기록 없음"] += 1
+        elif rid not in rids:
+            d = all_rounds[rid]
+            if not elementary(d) and (d.get("date") or "") >= SINCE:
+                drop["회차가 빠짐(제목)"] += 1
+        elif res.get("studentId") not in students:
+            drop["학생 기록 없음/제외"] += 1
+    print("KMMS 진단: 빠진 결과 " + ", ".join(f"{k} {v}건" for k, v in drop.items()))
+    per_round = {}
+    for res in by["results"]:
+        if res.get("roundId") in rids:
+            per_round[res["roundId"]] = per_round.get(res["roundId"], 0) + 1
+    empty = [d for d in rounds if not per_round.get(d["id"])]
+    print(f"KMMS 진단: 결과가 하나도 없는 회차 {len(empty)}개 (최근 것 날짜: {', '.join(sorted((d.get('date') or '') for d in empty)[-5:]) or '-'})")
+
     rows, ambiguous = [], 0
     for res in by["results"]:
         if res.get("roundId") not in rids or res.get("studentId") not in students:
@@ -133,10 +179,23 @@ def load_kmms(k):
         rows.append({"roundId": res["roundId"], "sid": sid, "wrong": res.get("wrong") or [],
                      "retestDate": (rt or {}).get("date"), "stillWrong": (rt or {}).get("stillWrong")})
 
+    # 최근 3주 안에 시험을 본 학생 = 지금 다니는 학생 → 헌터스 계정이 없으면 만든다 (구글 시트 연동이 없을 때)
+    cutoff = (datetime.date.today() - datetime.timedelta(days=21)).isoformat()
+    rdate = {d["id"]: (d.get("date") or "") for d in rounds}
+    active = {}
+    for res in by["results"]:
+        st = students.get(res.get("studentId"))
+        if not st or res.get("roundId") not in rids or rdate.get(res["roundId"], "") < cutoff:
+            continue
+        sid = hunters_sid(st)
+        if sid_count.get(sid, 0) == 1:
+            active[sid] = {"id": sid, "name": re.sub(r"[0-9]+$", "", (st.get("name") or "").strip()),
+                           "grade": str(st.get("grade") or ""), "left": False}
+
     payload = {"rounds": [{"id": d["id"], "title": d.get("title"), "date": d.get("date"), "grade": d.get("grade") or "",
                            "total": int(d.get("total") or 0)} for d in rounds],
                "rows": rows}
-    return payload, rounds, ambiguous
+    return payload, rounds, ambiguous, list(active.values())
 
 
 # ---------------------------------------------------------------- PDF 자르기
@@ -256,8 +315,20 @@ def main():
     k = Supa(env("KMMS_URL"), env("KMMS_SERVICE_KEY"))
     h = Supa(env("HUNTERS_URL"), env("HUNTERS_SERVICE_KEY"))
 
-    payload, rounds, ambiguous = load_kmms(k)
+    payload, rounds, ambiguous, active = load_kmms(k)
     print(f"KMMS: 회차 {len(payload['rounds'])}개, 학생별 결과 {len(payload['rows'])}건, 동명이인으로 건너뜀 {ambiguous}건")
+
+    # 학생 계정: 구글 시트 연동(roster_sync.py)이 없으면 캐치유 학생 기록으로 빠진 계정을 만든다 (처음 비밀번호 0000)
+    if os.environ.get("HAS_GOOGLE") == "true":
+        pass
+    elif DRY:
+        print(f"계정: 최근 3주 시험 본 학생 {len(active)}명 (DRY_RUN: 계정은 만들지 않음)")
+    else:
+        try:
+            r = h.rpc("roster_sync", {"p": active})
+            print(f"계정: 최근 3주 시험 본 학생 {len(active)}명 → {json.dumps(r, ensure_ascii=False)}")
+        except RuntimeError as e:
+            print(f"::warning::학생 계정 자동 생성 실패: {str(e)[:120]}")
 
     if DRY:
         print("DRY_RUN: 헌터스에는 쓰지 않았습니다.")
@@ -277,7 +348,7 @@ def main():
         have = {}
     print(f"헌터스: 이미지가 올라가 있는 회차 {len(have)}개")
     made = no_pdf = failed = 0
-    for rd in rounds:
+    for rd in ([] if os.environ.get("SKIP_IMAGES") == "1" else rounds):
         total = int(rd.get("total") or 0)
         got = have.get(rd["id"], {})
         if not FORCE_IMAGES and total and got.get("probs", 0) >= total and got.get("expls", 0) >= total:
