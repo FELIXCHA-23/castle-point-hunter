@@ -2,7 +2,7 @@
 """캐치유테스트 오답 + 문항 이미지 자동 연동 (KMMS → 헌터스).
 
 GitHub Actions 에서 매일 한 번 돈다 (.github/workflows/catchu-sync.yml).
-  1. KMMS(public.records) 에서 '주차' 정기 회차, 학생, 채점 결과, 재시험 결과를 읽는다.
+  1. KMMS(public.records) 에서 정기 회차(제목에 '주차' 또는 '캐치'), 학생, 채점 결과, 재시험 결과를 읽는다.
   2. 헌터스 학생 아이디(학교+이름)로 맞춰 catchu_import 로 넣는다 (upsert, 여러 번 돌려도 안전).
   3. 문항 이미지가 아직 없는 회차는 KMMS 비공개 보관함의 시험지 PDF 를 받아
      문항별 문제·해설 이미지(webp)를 잘라 catchu_items 에 넣는다 (이미 있는 이미지는 덮어쓰지 않음).
@@ -97,8 +97,9 @@ def load_kmms(k):
         return str(d.get("grade") or "").startswith("초") or d.get("elem") is True or any(
             ELEM_TEACHER in str(d.get(k) or "") for k in ("examBy", "retestBy"))
 
+    # 정기 회차: 제목에 '주차' 또는 '캐치'(예: 「유형을 캐치하다! 캐치유 문제지 N」, 11월 말부터 쓰는 제목)
     cand = [d for d in by["rounds"]
-            if "주차" in (d.get("title") or "") and "입학" not in (d.get("title") or "")
+            if re.search(r"주차|캐치", d.get("title") or "") and "입학" not in (d.get("title") or "")
             and (d.get("date") or "") >= SINCE]
     rounds = [d for d in cand if not elementary(d)]
     print(f"KMMS: 초등 회차 {len(cand) - len(rounds)}개는 제외")
@@ -124,11 +125,11 @@ def load_kmms(k):
 
     # ---- 진단 (숫자만): 왜 빠지는지 매일 로그에 남긴다
     all_rounds = {d["id"]: d for d in by["rounds"]}
-    why = {"제목에 주차 없음": 0, "입학테스트": 0, "기준일 이전": 0, "초등": 0}
+    why = {"제목에 주차·캐치 없음": 0, "입학테스트": 0, "기준일 이전": 0, "초등": 0}
     for d in by["rounds"]:
         t = d.get("title") or ""
-        if "주차" not in t:
-            why["제목에 주차 없음"] += 1
+        if not re.search(r"주차|캐치", t):
+            why["제목에 주차·캐치 없음"] += 1
         elif "입학" in t:
             why["입학테스트"] += 1
         elif (d.get("date") or "") < SINCE:
@@ -140,14 +141,14 @@ def load_kmms(k):
     from collections import Counter
     tok = Counter()
     for d in by["rounds"]:
-        if "주차" not in (d.get("title") or "") and not elementary(d) and (d.get("date") or "") >= SINCE:
+        if not re.search(r"주차|캐치", d.get("title") or "") and not elementary(d) and (d.get("date") or "") >= SINCE:
             tok.update(set(re.sub(r"[0-9]+", "#", w) for w in re.split(r"[\s_()\[\]/·,-]+", d.get("title") or "") if w))
-    print("KMMS 진단: 주차 없는 중·고 회차 제목 낱말 " + ", ".join(f"{w}({n})" for w, n in tok.most_common(25) if n >= 3))
+    print("KMMS 진단: 빠진 중·고 회차 제목 낱말 " + ", ".join(f"{w}({n})" for w, n in tok.most_common(25) if n >= 3))
     print("KMMS 진단: 빠진 회차 " + ", ".join(f"{k} {v}개" for k, v in why.items()))
     recent = sorted((d.get("date") or "") for d in by["rounds"])[-1:] or [""]
     synced_dates = sorted((d.get("date") or "") for d in rounds)
     print(f"KMMS 진단: 가장 최근 회차 날짜 {recent[0]}, 가져오는 회차 중 최근 {synced_dates[-1] if synced_dates else '-'}")
-    drop = {"회차가 빠짐(주차 없음 등)": 0, "회차 기록 없음": 0, "학생 기록 없음/제외": 0}
+    drop = {"회차가 빠짐(제목)": 0, "회차 기록 없음": 0, "학생 기록 없음/제외": 0}
     for res in by["results"]:
         rid = res.get("roundId")
         if rid not in all_rounds:
@@ -155,7 +156,7 @@ def load_kmms(k):
         elif rid not in rids:
             d = all_rounds[rid]
             if not elementary(d) and (d.get("date") or "") >= SINCE:
-                drop["회차가 빠짐(주차 없음 등)"] += 1
+                drop["회차가 빠짐(제목)"] += 1
         elif res.get("studentId") not in students:
             drop["학생 기록 없음/제외"] += 1
     print("KMMS 진단: 빠진 결과 " + ", ".join(f"{k} {v}건" for k, v in drop.items()))
