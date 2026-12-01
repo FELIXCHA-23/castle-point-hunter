@@ -121,6 +121,43 @@ def load_kmms(k):
         if key[0] in rids and (key not in latest_retest or (rt.get("date") or "") > (latest_retest[key].get("date") or "")):
             latest_retest[key] = rt
 
+    # ---- 진단 (숫자만): 왜 빠지는지 매일 로그에 남긴다
+    all_rounds = {d["id"]: d for d in by["rounds"]}
+    why = {"제목에 주차 없음": 0, "입학테스트": 0, "기준일 이전": 0, "초등": 0}
+    for d in by["rounds"]:
+        t = d.get("title") or ""
+        if "주차" not in t:
+            why["제목에 주차 없음"] += 1
+        elif "입학" in t:
+            why["입학테스트"] += 1
+        elif (d.get("date") or "") < SINCE:
+            why["기준일 이전"] += 1
+        elif elementary(d):
+            why["초등"] += 1
+    print(f"KMMS 진단: 전체 회차 {len(by['rounds'])}개, 결과 {len(by['results'])}건, 학생 {len(by['students'])}명")
+    print("KMMS 진단: 빠진 회차 " + ", ".join(f"{k} {v}개" for k, v in why.items()))
+    recent = sorted((d.get("date") or "") for d in by["rounds"])[-1:] or [""]
+    synced_dates = sorted((d.get("date") or "") for d in rounds)
+    print(f"KMMS 진단: 가장 최근 회차 날짜 {recent[0]}, 가져오는 회차 중 최근 {synced_dates[-1] if synced_dates else '-'}")
+    drop = {"회차가 빠짐(주차 없음 등)": 0, "회차 기록 없음": 0, "학생 기록 없음/제외": 0}
+    for res in by["results"]:
+        rid = res.get("roundId")
+        if rid not in all_rounds:
+            drop["회차 기록 없음"] += 1
+        elif rid not in rids:
+            d = all_rounds[rid]
+            if not elementary(d) and (d.get("date") or "") >= SINCE:
+                drop["회차가 빠짐(주차 없음 등)"] += 1
+        elif res.get("studentId") not in students:
+            drop["학생 기록 없음/제외"] += 1
+    print("KMMS 진단: 빠진 결과 " + ", ".join(f"{k} {v}건" for k, v in drop.items()))
+    per_round = {}
+    for res in by["results"]:
+        if res.get("roundId") in rids:
+            per_round[res["roundId"]] = per_round.get(res["roundId"], 0) + 1
+    empty = [d for d in rounds if not per_round.get(d["id"])]
+    print(f"KMMS 진단: 결과가 하나도 없는 회차 {len(empty)}개 (최근 것 날짜: {', '.join(sorted((d.get('date') or '') for d in empty)[-5:]) or '-'})")
+
     rows, ambiguous = [], 0
     for res in by["results"]:
         if res.get("roundId") not in rids or res.get("studentId") not in students:
