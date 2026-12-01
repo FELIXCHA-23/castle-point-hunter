@@ -9,6 +9,9 @@ on:
       dry_run:
         description: '헌터스에 쓰지 않고 숫자만 확인 (1=예)'
         default: '0'
+      skip_images:
+        description: '문항 이미지 단계 건너뛰기 (1=예)'
+        default: '0'
       force_images:
         description: '이미 있는 문항 이미지도 다시 잘라 덮어쓰기 (1=예)'
         default: '0'
@@ -38,6 +41,8 @@ jobs:
           KMMS_SERVICE_KEY: ${{ secrets.KMMS_SERVICE_KEY }}
           HUNTERS_SERVICE_KEY: ${{ secrets.HUNTERS_SERVICE_KEY }}
           EXCLUDED_NAMES: ${{ secrets.EXCLUDED_NAMES }}
+          HAS_GOOGLE: ${{ secrets.GOOGLE_SA_JSON != '' }}
           DRY_RUN: ${{ github.event.inputs.dry_run || '0' }}
           FORCE_IMAGES: ${{ github.event.inputs.force_images || '0' }}
+          SKIP_IMAGES: ${{ github.event.inputs.skip_images || '0' }}
         run: python scripts/catchu_sync.py
