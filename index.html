@@ -1825,6 +1825,13 @@ async function renderNotes() {
 
 
 // 캐치유테스트 오답: KMMS 에서 복사해 온 주차별 테스트 결과 (본인 것만 조회됨)
+// 제목에 주차가 없으면 응시 날짜로 계산: 월~일 한 주, 그 주의 목요일이 속한 달의 몇째 주인지 (예: 11.13→11월2주차, 12.4→12월1주차)
+function weekOfMonth(ms) {
+  if (!ms) return null;
+  const d = new Date(ms); if (isNaN(d)) return null;
+  const th = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 3 - (d.getDay() + 6) % 7);
+  return [th.getMonth() + 1, Math.ceil(th.getDate() / 7)];
+}
 async function renderCatchu() {
   const list = await api('catchu');
   const nums = (a) => (a || []).map((n) => esc(n) + '번').join(', ');
@@ -1833,7 +1840,7 @@ async function renderCatchu() {
   ${list.map((r) => {
     const wr = r.wrong || [], sw = r.stillWrong;
     const retest = Array.isArray(sw) ? (sw.length ? `재시험 ${r.retestDate ? ymd(r.retestDate) : ''} · 아직 틀린 문항 <b>${nums(sw)}</b>` : `재시험 ${r.retestDate ? ymd(r.retestDate) : ''} · 모두 맞혔습니다`) : '';
-    const mw = /(\d+)\s*월\s*(\d+)\s*주차/.exec(r.title || ''), nm = mw ? `[${mw[1]}월${mw[2]}주차] ` : '';
+    const mw = /(\d+)\s*월\s*(\d+)\s*주차/.exec(r.title || ''), wk = mw ? [mw[1], mw[2]] : weekOfMonth(r.date), nm = wk ? `[${wk[0]}월${wk[1]}주차] ` : '';
     const cnt = wr.length ? `${wr.length}문항` : '틀린 문항 없음';
     return `<div class="card ctest"><button class="chead" aria-expanded="false"><span class="ct"><b>${esc(nm + r.grade)}</b>${r.scope ? `<span class="sub"> (${esc(r.scope)})</span>` : ''}<span class="sub" style="display:block;margin-top:2px">${r.date ? ymd(r.date) + ' · ' : ''}${cnt}</span></span><span class="car">▾</span></button>
     <div class="cbody" style="display:none">${wr.length ? `<div class="cnl">${wr.map((n) => (r.have || []).includes(n) ? `<button class="cn" data-r="${esc(r.id)}" data-n="${n}">${n}번</button>` : `<b class="cn0">${n}번</b>`).join('')}</div>` : ''}
