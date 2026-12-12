@@ -655,6 +655,21 @@ grant execute on function public.catchu_sync_import(jsonb) to service_role;
 grant execute on function public.catchu_sync_have() to service_role;
 grant execute on function public.catchu_sync_items(text, jsonb, boolean) to service_role;
 
+-- ----- DB 변경 자동 적용 (GitHub Actions db-apply.yml 이 secret 키로만 부름. 학생·anon 은 못 부름) -----
+-- 저장소 db/migrations/*.sql 을 main 에 올리면 파일마다 한 번씩만 실행되고 castle.migrations 에 기록된다.
+create table if not exists castle.migrations (name text primary key, applied_at timestamptz not null default now());
+alter table castle.migrations enable row level security;
+create or replace function public.db_apply(p_name text, p_sql text) returns text language plpgsql security definer set search_path = castle, public as $$
+begin
+  if exists (select 1 from castle.migrations where name = p_name) then return 'skip'; end if;
+  execute p_sql;
+  insert into castle.migrations(name) values (p_name);
+  notify pgrst, 'reload schema';
+  return 'applied';
+end $$;
+revoke all on function public.db_apply(text, text) from public, anon, authenticated;
+grant execute on function public.db_apply(text, text) to service_role;
+
 -- ----- 오답노트 -----
 create or replace function castle.r_notes(tok text) returns jsonb language plpgsql as $$
 declare st castle.students := castle.stu(tok);
