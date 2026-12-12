@@ -1,0 +1,23 @@
+name: db-apply
+# db/migrations/*.sql 을 헌터스 DB 에 적용합니다 (파일마다 한 번만).
+on:
+  push:
+    branches: [main]
+    paths: ['db/migrations/**', 'scripts/db_apply.py', '.github/workflows/db-apply.yml']
+  workflow_dispatch:
+concurrency: db-apply
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install requests==2.32.3
+      - name: Apply
+        env:
+          HUNTERS_URL: https://iydtrglylllkljayumxl.supabase.co
+          HUNTERS_SERVICE_KEY: ${{ secrets.HUNTERS_SERVICE_KEY }}
+        run: python scripts/db_apply.py
